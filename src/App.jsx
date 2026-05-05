@@ -100,23 +100,38 @@ function App() {
 
   // --- Autenticación y Perfil ---
 
+  const [isLoading, setIsLoading] = useState(false);
+
   const handleAuth = async (e) => {
     e.preventDefault();
+    setIsLoading(true);
     const endpoint = isRegistering ? '/api/auth/register' : '/api/auth/login';
-    const res = await fetch(`${BACKEND_URL}${endpoint}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(authForm)
-    });
-    const data = await res.json();
-    if (data.error) return alert(data.error);
-    
-    if (!isRegistering) {
-      setUser(data.user);
-      localStorage.setItem('user', JSON.stringify(data.user));
-    } else {
-      alert("¡Listo! Ahora inicia sesión.");
-      setIsRegistering(false);
+    try {
+      const res = await fetch(`${BACKEND_URL}${endpoint}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(authForm)
+      });
+      const data = await res.json();
+      
+      if (data.error) {
+        alert("Error: " + data.error);
+        return;
+      }
+      
+      if (!isRegistering) {
+        setUser(data.user);
+        localStorage.setItem('user', JSON.stringify(data.user));
+        window.location.reload(); // Forzar recarga para asegurar conexión limpia
+      } else {
+        alert("¡Cuenta creada! Ahora introduce tus datos para entrar.");
+        setIsRegistering(false);
+      }
+    } catch (err) {
+      console.error(err);
+      alert("No se pudo conectar con el servidor. Verifica que tu backend en Render esté activo.");
+    } finally {
+      setIsLoading(false);
     }
   };
 
