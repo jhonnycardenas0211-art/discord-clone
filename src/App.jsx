@@ -3,7 +3,7 @@ import io from 'socket.io-client';
 import './App.css';
 
 // URL del backend: cámbiala cuando despliegues el backend a producción (ej. Render o Railway)
-const BACKEND_URL = process.env.NODE_ENV === 'production' ? 'https://tu-backend.onrender.com' : 'http://localhost:3000';
+const BACKEND_URL = 'https://backend-discord-ltvv.onrender.com';
 const socket = io(BACKEND_URL);
 
 const MOCK_USERS = [
