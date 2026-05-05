@@ -66,10 +66,14 @@ io.on('connection', async (socket) => {
     io.emit('receive_message', newMessage);
   });
 
-  // Señalización de llamadas (WebRTC)
-  socket.on('call_user', (data) => socket.broadcast.emit('incoming_call', data));
-  socket.on('answer_call', (data) => socket.broadcast.emit('call_answered', data));
-  socket.on('end_call', () => socket.broadcast.emit('call_ended'));
+  // Señalización de Voz (WebRTC)
+  socket.on('join_voice_channel', (data) => {
+    socket.broadcast.emit('user_joined_voice', socket.id);
+  });
+
+  socket.on('webrtc_signal', (data) => {
+    io.to(data.to).emit('webrtc_signal', { from: socket.id, signal: data.signal });
+  });
 
   socket.on('disconnect', () => console.log('Usuario desconectado'));
 });

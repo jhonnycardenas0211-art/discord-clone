@@ -14,99 +14,138 @@ function App() {
   const [messages, setMessages] = useState([]);
   const [inputValue, setInputValue] = useState('');
   const [friends, setFriends] = useState([]);
-  const [searchQuery, setSearchQuery] = useState('');
-  const [callActive, setCallActive] = useState(false);
-  const [incomingCall, setIncomingCall] = useState(false);
   const [showProfileModal, setShowProfileModal] = useState(false);
+  const [isEditingProfile, setIsEditingProfile] = useState(false);
   
+  // Estados de Voz (WebRTC)
+  const [inVoiceChannel, setInVoiceChannel] = useState(false);
+  const localStream = useRef(null);
+  const peerConnections = useRef({});
+  const remoteAudiosRef = useRef({});
+
   const messagesEndRef = useRef(null);
-  const fileInputRef = useRef(null);
 
   useEffect(() => {
     socket.on('initial_messages', (msgs) => setMessages(msgs));
     socket.on('receive_message', (msg) => setMessages((prev) => [...prev, msg]));
-    socket.on('incoming_call', () => setIncomingCall(true));
-    socket.on('call_answered', () => setCallActive(true));
-    socket.on('call_ended', () => { setCallActive(false); setIncomingCall(false); });
+    
+    // Señalización WebRTC
+    socket.on('user_joined_voice', async (userId) => {
+      if (inVoiceChannel) await createPeerConnection(userId, true);
+    });
+
+    socket.on('webrtc_signal', async ({ from, signal }) => {
+      if (!peerConnections.current[from]) await createPeerConnection(from, false);
+      await peerConnections.current[from].setRemoteDescription(new RTCSessionDescription(signal));
+      if (signal.type === 'offer') {
+        const answer = await peerConnections.current[from].createAnswer();
+        await peerConnections.current[from].setLocalDescription(answer);
+        socket.emit('webrtc_signal', { to: from, signal: answer });
+      }
+    });
 
     return () => {
       socket.off('initial_messages');
       socket.off('receive_message');
-      socket.off('incoming_call');
-      socket.off('call_answered');
-      socket.off('call_ended');
+      socket.off('user_joined_voice');
+      socket.off('webrtc_signal');
     };
-  }, []);
+  }, [inVoiceChannel]);
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [messages, view, searchQuery]);
+  }, [messages, view]);
 
-  // --- Funciones de Autenticación ---
+  // --- Lógica de Voz (WebRTC) ---
+
+  const joinVoiceChannel = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      localStream.current = stream;
+      setInVoiceChannel(true);
+      socket.emit('join_voice_channel', { userId: user.id });
+    } catch (err) { alert("No se pudo acceder al micrófono"); }
+  };
+
+  const createPeerConnection = async (userId, isOffer) => {
+    const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+    peerConnections.current[userId] = pc;
+
+    localStream.current.getTracks().forEach(track => pc.addTrack(track, localStream.current));
+
+    pc.onicecandidate = (event) => {
+      if (event.candidate) socket.emit('webrtc_signal', { to: userId, signal: event.candidate });
+    };
+
+    pc.ontrack = (event) => {
+      const audio = new Audio();
+      audio.srcObject = event.streams[0];
+      audio.play();
+      remoteAudiosRef.current[userId] = audio;
+    };
+
+    if (isOffer) {
+      const offer = await pc.createOffer();
+      await pc.setLocalDescription(offer);
+      socket.emit('webrtc_signal', { to: userId, signal: offer });
+    }
+  };
+
+  const leaveVoiceChannel = () => {
+    localStream.current?.getTracks().forEach(track => track.stop());
+    Object.values(peerConnections.current).forEach(pc => pc.close());
+    peerConnections.current = {};
+    setInVoiceChannel(false);
+  };
+
+  // --- Autenticación y Perfil ---
 
   const handleAuth = async (e) => {
     e.preventDefault();
     const endpoint = isRegistering ? '/api/auth/register' : '/api/auth/login';
-    try {
-      const res = await fetch(`${BACKEND_URL}${endpoint}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(authForm)
-      });
-      const data = await res.json();
-      if (data.error) return alert(data.error);
-      
-      if (!isRegistering) {
-        setUser(data.user);
-        localStorage.setItem('user', JSON.stringify(data.user));
-        localStorage.setItem('token', data.token);
-      } else {
-        alert("¡Registro exitoso! Ahora inicia sesión.");
-        setIsRegistering(false);
-      }
-    } catch (err) { alert("Error al conectar con el servidor"); }
-  };
-
-  const handleLogout = () => {
-    setUser(null);
-    localStorage.clear();
-  };
-
-  // --- Funciones de Chat y Llamadas ---
-
-  const handleSendMessage = (e) => {
-    if (e.key === 'Enter' && inputValue.trim()) {
-      const newMessage = {
-        author: user.username,
-        avatar: user.avatar,
-        timestamp: 'Hoy a las ' + new Date().toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'}),
-        text: inputValue.trim()
-      };
-      socket.emit('send_message', newMessage);
-      setInputValue('');
+    const res = await fetch(`${BACKEND_URL}${endpoint}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(authForm)
+    });
+    const data = await res.json();
+    if (data.error) return alert(data.error);
+    
+    if (!isRegistering) {
+      setUser(data.user);
+      localStorage.setItem('user', JSON.stringify(data.user));
+    } else {
+      alert("¡Listo! Ahora inicia sesión.");
+      setIsRegistering(false);
     }
+  };
+
+  const updateProfile = async (newAvatar) => {
+    // Simulación de actualización de perfil
+    const updatedUser = { ...user, avatar: newAvatar };
+    setUser(updatedUser);
+    localStorage.setItem('user', JSON.stringify(updatedUser));
+    setIsEditingProfile(false);
   };
 
   if (!user) {
     return (
       <div className="auth-container">
         <div className="auth-card">
-          <h2>{isRegistering ? 'Crear una cuenta' : '¡Hola de nuevo!'}</h2>
-          <p>{isRegistering ? 'Regístrate para empezar a chatear' : '¡Nos alegra verte otra vez!'}</p>
+          <h2>{isRegistering ? 'Crear cuenta' : '¡Bienvenido!'}</h2>
           <form onSubmit={handleAuth}>
             <div className="input-group">
-              <label>NOMBRE DE USUARIO</label>
+              <label>USUARIO</label>
               <input type="text" required onChange={(e) => setAuthForm({...authForm, username: e.target.value})} />
             </div>
             <div className="input-group">
               <label>CONTRASEÑA</label>
               <input type="password" required onChange={(e) => setAuthForm({...authForm, password: e.target.value})} />
             </div>
-            <button type="submit" className="auth-btn">{isRegistering ? 'Continuar' : 'Iniciar sesión'}</button>
+            <button type="submit" className="auth-btn">{isRegistering ? 'Registrarse' : 'Entrar'}</button>
           </form>
-          <p className="auth-switch">
-            {isRegistering ? '¿Ya tienes una cuenta?' : '¿Necesitas una cuenta?'}
-            <span onClick={() => setIsRegistering(!isRegistering)}> {isRegistering ? 'Iniciar sesión' : 'Registrarse'}</span>
+          <p className="auth-switch" onClick={() => setIsRegistering(!isRegistering)}>
+            {isRegistering ? '¿Ya tienes cuenta? Entra' : '¿No tienes cuenta? Regístrate'}
           </p>
         </div>
       </div>
@@ -115,77 +154,41 @@ function App() {
 
   return (
     <div className="app-container">
-      {/* Servers Sidebar */}
+      {/* Sidebar de Servidores */}
       <div className="servers-sidebar">
-        <div className={`server-icon ${view === 'dms' ? 'active' : ''}`} onClick={() => setView('dms')} style={{ backgroundColor: '#5865F2', color: 'white' }}>
-          D
-        </div>
+        <div className={`server-icon ${view === 'dms' ? 'active' : ''}`} onClick={() => setView('dms')} style={{ backgroundColor: '#5865F2', color: 'white' }}>D</div>
         <div className="server-separator"></div>
-        <div className={`server-icon ${view === 'server' ? 'active' : ''}`} onClick={() => setView('server')}>
-          S1
-        </div>
-        <div className="server-icon" style={{ backgroundColor: '#23a559', color: 'white' }}>
-          +
-        </div>
+        <div className={`server-icon ${view === 'server' ? 'active' : ''}`} onClick={() => setView('server')}>S1</div>
       </div>
 
-      {/* Channels/Friends Sidebar */}
+      {/* Sidebar de Canales */}
       <div className="channels-sidebar">
-        {view === 'server' ? (
-          <>
-            <div className="server-header header-shadow">
-              Proyecto Final
-              <span style={{ fontSize: '12px' }}>▼</span>
-            </div>
-            <div className="channels-list">
-              <div className="channel-category">Canales de Texto</div>
-              <div className="channel-item active"><span className="channel-icon">#</span> general</div>
-              <div className="channel-category" style={{marginTop: '16px'}}>Canales de Voz</div>
-              <div className="channel-item"><span className="channel-icon">🔊</span> Sala de Reuniones</div>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="server-header header-shadow">Amigos</div>
-            <div className="channels-list">
-              <div className="channel-category">Mensajes Directos</div>
-              {friends.map(f => (
-                <div className="channel-item" key={f.id}>
-                   <div className="user-avatar" style={{backgroundColor: f.avatar, width: '24px', height: '24px', marginRight: '8px'}}></div>
-                   {f.username}
-                </div>
-              ))}
-            </div>
-          </>
-        )}
+        <div className="server-header header-shadow">Proyecto Final</div>
+        <div className="channels-list">
+          <div className="channel-category">Canales de Texto</div>
+          <div className="channel-item active"># general</div>
+          <div className="channel-category" style={{marginTop: '16px'}}>Canales de Voz</div>
+          <div className={`channel-item ${inVoiceChannel ? 'active' : ''}`} onClick={inVoiceChannel ? leaveVoiceChannel : joinVoiceChannel}>
+            🔊 Sala de Reuniones {inVoiceChannel && <span style={{color: '#23a559', marginLeft: 'auto', fontSize: '12px'}}>Conectado</span>}
+          </div>
+        </div>
 
+        {/* User Bar */}
         <div className="user-controls">
           <div className="user-info" onClick={() => setShowProfileModal(true)}>
-            <div className="user-avatar" style={{backgroundColor: user.avatar}}>
-              <div className="user-status"></div>
-            </div>
+            <div className="user-avatar" style={{backgroundColor: user.avatar}}></div>
             <div className="user-name-tag">
               <span className="user-name">{user.username}</span>
-              <span className="user-id">#En línea</span>
+              <span className="user-id">#Online</span>
             </div>
           </div>
-          <div style={{ color: '#b9bbbe', display: 'flex', gap: '8px', fontSize: '18px', cursor: 'pointer' }}>
-            <span onClick={handleLogout} title="Cerrar sesión">🚪</span>
-            <span>⚙️</span>
-          </div>
+          <div style={{ color: '#b9bbbe', fontSize: '18px', cursor: 'pointer' }} onClick={() => { localStorage.clear(); window.location.reload(); }}>🚪</div>
         </div>
       </div>
 
-      {/* Main Chat Area */}
+      {/* Área de Chat */}
       <div className="chat-area">
-        {/* Header y Chat igual que antes... pero con mensajes persistentes */}
-        <div className="chat-header header-shadow">
-          <span className="channel-icon">#</span> general
-          <button className="call-btn" style={{marginLeft: 'auto'}} onClick={() => socket.emit('call_user', {from: user.username})}>
-            {callActive ? '📞 Colgar' : '📞 Llamar'}
-          </button>
-        </div>
-
+        <div className="chat-header header-shadow"># general</div>
         <div className="chat-messages">
           {messages.map((msg, i) => (
             <div className="message" key={msg._id || i}>
@@ -201,31 +204,33 @@ function App() {
           ))}
           <div ref={messagesEndRef} />
         </div>
-
         <div className="chat-input-wrapper">
           <div className="chat-input">
-            <span style={{color: '#b9bbbe', marginRight: '16px', fontSize: '20px', cursor: 'pointer'}}>+</span>
-            <input 
-              type="text" 
-              placeholder="Enviar mensaje..." 
-              value={inputValue}
-              onChange={(e) => setInputValue(e.target.value)}
-              onKeyDown={handleSendMessage}
-            />
+            <input type="text" placeholder="Escribir mensaje..." value={inputValue} onChange={(e) => setInputValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && inputValue.trim() && (socket.emit('send_message', { author: user.username, avatar: user.avatar, text: inputValue.trim() }), setInputValue(''))} />
           </div>
         </div>
       </div>
 
-      {/* Modal de Perfil (Opcional) */}
+      {/* Modal de Perfil */}
       {showProfileModal && (
         <div className="modal-overlay" onClick={() => setShowProfileModal(false)}>
           <div className="profile-modal" onClick={e => e.stopPropagation()}>
              <div className="profile-banner" style={{backgroundColor: user.avatar}}></div>
              <div className="profile-content">
                 <div className="profile-avatar-large" style={{backgroundColor: user.avatar}}></div>
-                <h3>{user.username}</h3>
-                <p>Miembro de Discord Clone</p>
-                <button className="logout-btn" onClick={handleLogout}>Cerrar sesión</button>
+                {isEditingProfile ? (
+                   <div style={{marginTop: '40px'}}>
+                     <label style={{color: 'white', fontSize: '12px'}}>COLOR DE AVATAR (HEX)</label>
+                     <input type="color" defaultValue={user.avatar} onChange={(e) => updateProfile(e.target.value)} style={{display: 'block', width: '100%', marginTop: '8px'}} />
+                     <button className="auth-btn" style={{marginTop: '16px'}} onClick={() => setIsEditingProfile(false)}>Guardar</button>
+                   </div>
+                ) : (
+                  <>
+                    <h3>{user.username}</h3>
+                    <p>Estado: {inVoiceChannel ? 'Hablando en voz' : 'Online'}</p>
+                    <button className="auth-btn" style={{backgroundColor: '#4e5058'}} onClick={() => setIsEditingProfile(true)}>Editar Perfil</button>
+                  </>
+                )}
              </div>
           </div>
         </div>
